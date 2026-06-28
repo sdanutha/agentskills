@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lab Layout Planner</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #1a1a2e;
+  font-family: 'Segoe UI', Arial, sans-serif;
+  overflow: hidden;
+  height: 100vh;
+}
+
+/* ─── TOOLBAR ─── */
+#toolbar {
+  position: fixed; top: 0; left: 0; right: 0; height: 54px;
+  background: #0f0f23;
+  border-bottom: 2px solid #2a2a4e;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 18px; z-index: 9000;
+}
+#toolbar h1 { color: #c8d8ff; font-size: 15px; font-weight: 700; margin-right: 8px; white-space: nowrap; }
+.tbtn {
+  padding: 6px 13px; border: none; border-radius: 5px;
+  cursor: pointer; font-size: 12px; font-weight: 600;
+  transition: opacity 0.15s, transform 0.1s;
+  white-space: nowrap;
+}
+.tbtn:hover { opacity: 0.82; transform: translateY(-1px); }
+.tbtn-reset  { background: #e74c3c; color: #fff; }
+.tbtn-save   { background: #27ae60; color: #fff; }
+.tbtn-grid   { background: #2a2a5a; color: #aaa; }
+.tbtn-grid.on { background: #4a4a9a; color: #fff; }
+.tbtn-zoom   { background: #2a2a5a; color: #ddd; width: 30px; padding: 6px 0; text-align: center; font-size: 16px; }
+#zoom-val    { color: #8888bb; font-size: 12px; min-width: 38px; text-align: center; }
+.hint        { color: #555; font-size: 11px; margin-left: auto; white-space: nowrap; }
+.sep         { width: 1px; height: 28px; background: #2a2a4e; flex-shrink: 0; }
+
+/* ─── VIEWPORT ─── */
+#viewport {
+  position: fixed; top: 54px; left: 0; right: 0; bottom: 32px;
+  overflow: auto; background: #13132a;
+  cursor: default;
+}
+#scaler {
+  display: inline-block;
+  transform-origin: top left;
+  padding: 24px;
+}
+
+/* ─── ROOM ─── */
+#room {
+  position: relative;
+  background: #ede8e0;
+  box-shadow: 0 12px 48px rgba(0,0,0,0.7);
+}
+
+/* ─── ITEMS ─── */
+.item {
+  position: absolute;
+  border-radius: 3px;
+  cursor: grab;
+  display: flex; align-items: center; justify-content: center;
+  text-align: center; line-height: 1.25;
+  font-weight: 700;
+  user-select: none;
+  border: 2px solid rgba(0,0,0,0.22);
+  transition: box-shadow 0.1s;
+  z-index: 10;
+  touch-action: none;
+}
+.item:hover  { box-shadow: 0 4px 18px rgba(0,0,0,0.45); z-index: 50; }
+.item.sel    { box-shadow: 0 0 0 3px #00ccff, 0 4px 18px rgba(0,200,255,0.35); z-index: 60; }
+.item.drag   { cursor: grabbing; box-shadow: 0 10px 36px rgba(0,0,0,0.6); z-index: 999; opacity: 0.88; }
+
+/* ─── STATUS BAR ─── */
+#statusbar {
+  position: fixed; bottom: 0; left: 0; right: 0; height: 32px;
+  background: #0f0f23; border-top: 1px solid #2a2a4e;
+  display: flex; align-items: center; gap: 20px;
+  padding: 0 16px; font-size: 11px; color: #555;
+}
+#status-item { color: #8888cc; }
+#status-pos  { color: #556; }
+</style>
+</head>
+<body>
+
+<!-- TOOLBAR -->
+<div id="toolbar">
+  <h1>🏭 Lab Layout Planner</h1>
+  <div class="sep"></div>
+  <button class="tbtn tbtn-reset" onclick="resetLayout()">⟳ Reset</button>
+  <button class="tbtn tbtn-save" onclick="saveLayout()">💾 Save JSON</button>
+  <div class="sep"></div>
+  <button class="tbtn tbtn-grid on" id="gbtn" onclick="toggleGrid()">⊞ Grid</button>
+  <div class="sep"></div>
+  <button class="tbtn tbtn-zoom" onclick="zoom(-0.1)">−</button>
+  <span id="zoom-val">100%</span>
+  <button class="tbtn tbtn-zoom" onclick="zoom(+0.1)">+</button>
+  <span class="hint">[Drag] เคลื่อน • [R] หมุน 90° • [Arrow] ละเอียด • [Del] ซ่อน • [Scroll] Zoom</span>
+</div>
+
+<!-- CANVAS -->
+<div id="viewport">
+  <div id="scaler">
+    <div id="room">
+      <canvas id="gc" style="position:absolute;top:0;left:0;pointer-events:none;z-index:1;"></canvas>
+      <!-- Structure and items injected by JS -->
+    </div>
+  </div>
+</div>
+
+<!-- STATUS BAR -->
+<div id="statusbar">
+  <span>Lab Layout | Seagate</span>
+  <span id="status-item">Click an item to select</span>
+  <span id="status-pos"></span>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════
+//  CONSTANTS
+// ════════════════════════════════════════════════════════
+const RW = 1160, RH = 790;   // room pixel size
+const WT = 13;               // wall thickness
+const GRID = 20;             // snap grid px
+let   Z = 1.0;               // zoom
+let   SNAP = true;
+let   SEL = null;            // selected item id
+
+// ════════════════════════════════════════════════════════
+//  COLOR PALETTE  (bg, text, border)
+// ════════════════════════════════════════════════════════
+const C = {
+  blue:      ['#3b80cc','#fff','#1e5c9e'],
+  yellow:    ['#f5c430','#333','#c8980e'],
+  orange:    ['#e07a2e','#fff','#b05810'],
+  navy:      ['#1b3c70','#fff','#0a2050'],
+  brown:     ['#b87230','#fff','#8a5010'],
+  efaLO:     ['#d4641a','#fff','#a04010'],
+  purple:    ['#845aaa','#fff','#5e3a88'],
+  dpurple:   ['#3e2272','#fff','#280e52'],
+  ltblue:    ['#6aaae0','#0a2858','#3a78c0'],
+  gray:      ['#a8b4c8','#333','#7888a8'],
+  beige:     ['#ccc0a8','#444','#a89870'],
+  pink:      ['#d888b8','#333','#b06090'],
+  green:     ['#48b060','#fff','#2a8040'],
+  redstar:   ['transparent','#e53030','transparent'],
+  gold:      ['#f0c020','#333','#c89800'],
+};
+
+// ════════════════════════════════════════════════════════
+//  ITEM DEFINITIONS  (initial state)
+// ════════════════════════════════════════════════════════
+const DEFS = [
+  // ── TOP SHELF ROW (North wall of EFA LO area) ──────────────────────
+  {id:'sb1', lbl:'Shelf\n150×50', x: 88, y:14, w:128,h:44, c:'blue'},
+  {id:'sb2', lbl:'Shelf\n150×50', x:224, y:14, w:128,h:44, c:'blue'},
+  {id:'qst', lbl:'2×QST',         x:360, y:14, w: 92,h:44, c:'yellow'},
+  {id:'sb3', lbl:'Shelf\n150×50', x:460, y:14, w:128,h:44, c:'blue'},
+
+  // ── MFA LO AREA (top right) ────────────────────────────────────────
+  {id:'sm0', lbl:'Shelf\n120×50', x:628, y:62, w:104,h:44, c:'orange'},
+  {id:'ml1', lbl:'MFA LO',        x:740, y:62, w:100,h:44, c:'navy'},
+  {id:'ml2', lbl:'MFA LO',        x:848, y:62, w:100,h:44, c:'navy'},
+  {id:'ml3', lbl:'MFA LO',        x:956, y:62, w:100,h:44, c:'navy'},
+
+  // ── EFA LO AREA — bottom items ─────────────────────────────────────
+  {id:'se',  lbl:'Shelf\n120×60', x:105, y:446,w:108,h:54, c:'orange'},
+  {id:'el1', lbl:'EFA LO',        x:226, y:446,w:106,h:54, c:'efaLO'},
+  {id:'el2', lbl:'EFA LO',        x:340, y:446,w:106,h:54, c:'efaLO'},
+  // Star marker
+  {id:'str', lbl:'★',             x:178, y:394,w: 44,h:44, c:'redstar', fs:24, noRotate:true},
+  // Fans / light circles
+  {id:'fn1', lbl:'',              x:286, y:392,w: 46,h:46, c:'gold', round:true, noRotate:true},
+  {id:'fn2', lbl:'',              x:346, y:392,w: 46,h:46, c:'gold', round:true, noRotate:true},
+  // Small green item (check mark near EFA LO)
+  {id:'chk', lbl:'✓',             x:456, y:448,w: 26,h:52, c:'green', fs:14},
+
+  // ── VERTICAL SHELVES — EFA Drive Storage (center divider strip) ────
+  {id:'vs1', lbl:'Shelf\n180/70', x:500, y:196,w:52,h:154, c:'purple'},
+  {id:'vs2', lbl:'Shelf\n180/70', x:500, y:358,w:52,h:154, c:'purple'},
+  {id:'vs3', lbl:'Shelf\n170/79', x:500, y:532,w:58,h:168, c:'dpurple'},
+
+  // ── EFA DRIVE STORAGE — 6 horizontal shelves (2 rows × 3) ──────────
+  {id:'dr1', lbl:'Shelf 180×50', x:570, y:196,w:156,h:46, c:'brown'},
+  {id:'dr2', lbl:'Shelf 180×50', x:736, y:196,w:156,h:46, c:'brown'},
+  {id:'dr3', lbl:'Shelf 180×50', x:902, y:196,w:156,h:46, c:'brown'},
+  {id:'dr4', lbl:'Shelf 180×50', x:570, y:250,w:156,h:46, c:'brown'},
+  {id:'dr5', lbl:'Shelf 180×50', x:736, y:250,w:156,h:46, c:'brown'},
+  {id:'dr6', lbl:'Shelf 180×50', x:902, y:250,w:156,h:46, c:'brown'},
+
+  // ── TESTER AREA ────────────────────────────────────────────────────
+  {id:'ts1', lbl:'Tester',         x:570, y:484,w:142,h:108, c:'ltblue'},
+  {id:'ts2', lbl:'Tester',         x:730, y:484,w:142,h:108, c:'ltblue'},
+  {id:'p24', lbl:'24Port+\nSeacon',x:570, y:610,w:108,h:56,  c:'yellow'},
+  {id:'ts3', lbl:'Tester',         x:692, y:604,w:142,h:108, c:'ltblue'},
+  {id:'ts4', lbl:'Tester',         x:570, y:680,w:142,h:100, c:'ltblue'},
+
+  // ── RIGHT STRIP ────────────────────────────────────────────────────
+  {id:'wks', lbl:'Work\nstation',  x:1064, y:324,w: 78,h:108, c:'gray'},
+  {id:'scr', lbl:'Scrap\nArea',    x:1064, y:450,w: 78,h: 66, c:'beige'},
+  {id:'rs1', lbl:'Shelf\n180×70',  x:1064, y:534,w: 72,h:152, c:'pink'},
+  {id:'rs2', lbl:'Shelf\n180×70',  x:1064, y:696,w: 72,h: 72, c:'pink'},
+  {id:'rs3', lbl:'Shelf\n100×50',  x:1058, y:744,w: 94,h: 36, c:'green'},
+];
+
+// ════════════════════════════════════════════════════════
+//  STATE
+// ════════════════════════════════════════════════════════
+let items = [];   // live mutable copies
+let hidden = new Set();
+
+// ════════════════════════════════════════════════════════
+//  ROOM STRUCTURE
+// ════════════════════════════════════════════════════════
+function buildRoom() {
+  const room = document.getElementById('room');
+  room.style.width  = RW + 'px';
+  room.style.height = RH + 'px';
+
+  // ── Outer walls ────────────────────────────────────────
+  addWall(room, 0,    0,    RW,   WT);          // N
+  addWall(room, 0,    RH-WT,RW,   WT);          // S
+  addWall(room, 0,    0,    WT,   RH);          // W
+  addWall(room, RW-WT,0,    WT,   RH);          // E
+
+  // ── Shoes closet (top-left corner) ────────────────────
+  const sW=74, sH=96;
+  addWall(room, WT,   sH, sW, WT);              // closet south wall
+  addWall(room, sW,   WT, WT, sH);              // closet east wall
+  addFixed(room, WT+2, WT+2, sW-WT-2, sH-WT-2,
+    'background:#d8cfc0;border:1px solid #bbb;color:#666;font-size:9px;', 'Shoes');
+
+  // ── Door (west wall, with arc) ─────────────────────────
+  const dY=318, dH=78;
+  // Clear door gap in wall
+  addPatch(room, 0, dY, WT+2, dH, '#ede8e0');
+  // Door arc
+  addSVGArc(room, WT, dY, dH);
+  addFixed(room, 0, dY, WT, dH,
+    'background:#444;color:#ddd;font-size:7px;writing-mode:vertical-rl;letter-spacing:2px;', 'DOOR');
+
+  // ── Fixed objects ──────────────────────────────────────
+  addFixed(room, WT+4, 195, 38, 46,
+    'background:#e07070;border:2px solid #c04040;border-radius:4px;color:#fff;font-size:8px;', 'Fire\ntank');
+  addFixed(room, WT+10, 302, 24, 12,
+    'background:#555;border:1px solid #333;border-radius:2px;color:#ddd;font-size:7px;', 'btn');
+
+  // ── Area dividing lines ────────────────────────────────
+  // Vertical: EFA LO | right side
+  addDash(room, 596, WT,    596, 160,  'rgba(0,0,80,.3)', true);
+  // Horizontal: top row | main area
+  addDash(room, WT,  126,   RW-WT, 126,'rgba(0,0,80,.2)', false);
+  // MFA LO | EFA Drive (horizontal)
+  addDash(room, 596, 126,   RW-WT, 156,'rgba(0,0,80,.2)', false);
+  // Vertical divider between drive area and right strip
+  addDash(room, RW-106, 126, RW-106, RH-WT, 'rgba(0,0,80,.2)', true);
+  // Horizontal: EFA Drive | Tester
+  addDash(room, 558, 462,   RW-106, 462, 'rgba(0,0,80,.2)', false);
+  // Vertical left edge of right areas
+  addDash(room, 558, 126,   558, RH-WT, 'rgba(0,0,80,.2)', true);
+
+  // ── Area labels ────────────────────────────────────────
+  addAreaLabel(room, 165,  195, 'EFA LO Area');
+  addAreaLabel(room, 790,  130, 'MFA LO Area');
+  addAreaLabel(room, 770,  305, 'EFA Drive Storage');
+  addAreaLabel(room, 770,  570, 'Tester Area');
+
+  // ── Notes box ──────────────────────────────────────────
+  const nb = document.createElement('div');
+  nb.style.cssText = `position:absolute;left:${WT+8}px;top:522px;width:236px;
+    background:rgba(255,255,255,0.88);border:1.5px solid #ccc;border-radius:4px;
+    padding:10px 12px;font-size:10px;color:#333;line-height:1.75;pointer-events:none;z-index:2;`;
+  nb.innerHTML =
+    '<strong>Add</strong><br>' +
+    '1×120×50 (3Box×3ชั้น) = 9Box ⟹ 9<br>' +
+    '4×150×50 (5Box×3ชั้น) = 15Box ⟹ 60<br>' +
+    '6×180×50 (6Box×3ชั้น) = 18Box ⟹ 108<br><br>' +
+    '<strong>Total 177 Box = 3,540 Drives</strong>';
+  room.appendChild(nb);
+
+  // ── "EFA Drive Storage" vertical label on strip ────────
+  const vl = document.createElement('div');
+  vl.style.cssText = `position:absolute;left:502px;top:360px;width:48px;height:240px;
+    display:flex;align-items:center;justify-content:center;
+    font-size:9px;font-weight:700;color:rgba(255,255,255,0.55);
+    writing-mode:vertical-rl;letter-spacing:1px;pointer-events:none;z-index:2;`;
+  vl.textContent = 'EFA Drive Storage';
+  room.appendChild(vl);
+}
+
+// ── DOM helpers ──────────────────────────────────────────
+function addWall(p, x, y, w, h) {
+  const e = document.createElement('div');
+  e.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;
+    background:#2c2c2c;pointer-events:none;z-index:3;`;
+  p.appendChild(e);
+}
+function addPatch(p, x, y, w, h, bg) {
+  const e = document.createElement('div');
+  e.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;
+    background:${bg};pointer-events:none;z-index:4;`;
+  p.appendChild(e);
+}
+function addFixed(p, x, y, w, h, style, txt) {
+  const e = document.createElement('div');
+  e.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;
+    display:flex;align-items:center;justify-content:center;text-align:center;
+    pointer-events:none;z-index:5;font-weight:bold;${style}`;
+  e.innerHTML = txt.replace(/\n/g,'<br>');
+  p.appendChild(e);
+}
+function addAreaLabel(p, x, y, txt) {
+  const e = document.createElement('div');
+  e.style.cssText = `position:absolute;left:${x-160}px;top:${y}px;width:320px;
+    text-align:center;font-size:17px;font-weight:700;color:rgba(0,0,0,0.07);
+    text-transform:uppercase;letter-spacing:2px;pointer-events:none;z-index:2;`;
+  e.textContent = txt;
+  p.appendChild(e);
+}
+function addSVGArc(p, x, y, r) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.style.cssText = `position:absolute;left:${x}px;top:${y}px;
+    width:${r}px;height:${r}px;pointer-events:none;z-index:4;overflow:visible;`;
+  svg.setAttribute('viewBox', `0 0 ${r} ${r}`);
+  const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d', `M 0 0 L ${r} 0 A ${r} ${r} 0 0 0 0 ${r} Z`);
+  path.setAttribute('fill','rgba(200,190,180,0.4)');
+  path.setAttribute('stroke','#888');
+  path.setAttribute('stroke-width','1.5');
+  svg.appendChild(path);
+  p.appendChild(svg);
+}
+function addDash(p, x1, y1, x2, y2, color, vertical) {
+  const e = document.createElement('div');
+  if (vertical) {
+    e.style.cssText = `position:absolute;left:${x1}px;top:${y1}px;
+      width:0;height:${y2-y1}px;border-left:2px dashed ${color};
+      pointer-events:none;z-index:2;`;
+  } else {
+    e.style.cssText = `position:absolute;left:${x1}px;top:${y1}px;
+      width:${x2-x1}px;height:0;border-top:2px dashed ${color};
+      pointer-events:none;z-index:2;`;
+  }
+  p.appendChild(e);
+}
+
+// ════════════════════════════════════════════════════════
+//  ITEM CREATION
+// ════════════════════════════════════════════════════════
+function makeEl(data) {
+  const [bg, fg, bd] = C[data.c] || ['#ccc','#333','#999'];
+  const e = document.createElement('div');
+  e.className = 'item';
+  e.id = 'i_' + data.id;
+  e.dataset.id = data.id;
+  e.style.cssText = `
+    left:${data.x}px; top:${data.y}px;
+    width:${data.w}px; height:${data.h}px;
+    background:${bg}; color:${fg}; border-color:${bd};
+    font-size:${data.fs || (data.w<65||data.h<38 ? 9 : 11)}px;
+    ${data.round ? 'border-radius:50%;' : ''}
+    z-index:10;
+  `;
+  e.innerHTML = data.lbl.replace(/\n/g,'<br>');
+  e.addEventListener('pointerdown', onDown);
+  return e;
+}
+
+function renderItems() {
+  const room = document.getElementById('room');
+  document.querySelectorAll('.item').forEach(e => e.remove());
+  items.forEach(d => {
+    const el = makeEl(d);
+    if (hidden.has(d.id)) { el.style.opacity='0.12'; el.style.pointerEvents='none'; }
+    room.appendChild(el);
+  });
+}
+
+// ════════════════════════════════════════════════════════
+//  DRAG  (pointer events — works for mouse + touch)
+// ════════════════════════════════════════════════════════
+let _drag = null;
+
+function onDown(e) {
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+
+  const el  = e.currentTarget;
+  const id  = el.dataset.id;
+  const d   = items.find(i => i.id === id);
+  if (!d) return;
+
+  select(id);
+
+  const room    = document.getElementById('room');
+  const startCX = e.clientX, startCY = e.clientY;
+  const ox = d.x, oy = d.y;
+
+  el.classList.add('drag');
+  el.setPointerCapture(e.pointerId);
+
+  _drag = {el, d, ox, oy, startCX, startCY};
+
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerup',   onUp);
+  el.addEventListener('pointercancel',onUp);
+}
+
+function onMove(e) {
+  if (!_drag) return;
+  const {el, d, ox, oy, startCX, startCY} = _drag;
+
+  let nx = ox + (e.clientX - startCX) / Z;
+  let ny = oy + (e.clientY - startCY) / Z;
+
+  if (SNAP) {
+    nx = Math.round(nx / GRID) * GRID;
+    ny = Math.round(ny / GRID) * GRID;
+  }
+  nx = Math.max(WT, Math.min(RW - WT - d.w, nx));
+  ny = Math.max(WT, Math.min(RH - WT - d.h, ny));
+
+  d.x = nx; d.y = ny;
+  el.style.left = nx + 'px';
+  el.style.top  = ny + 'px';
+  updateStatus(d);
+}
+
+function onUp(e) {
+  if (!_drag) return;
+  _drag.el.classList.remove('drag');
+  _drag.el.removeEventListener('pointermove', onMove);
+  _drag.el.removeEventListener('pointerup',   onUp);
+  _drag.el.removeEventListener('pointercancel',onUp);
+  _drag = null;
+}
+
+// ════════════════════════════════════════════════════════
+//  SELECTION
+// ════════════════════════════════════════════════════════
+function select(id) {
+  document.querySelectorAll('.item.sel').forEach(e => e.classList.remove('sel'));
+  SEL = id;
+  const el = document.getElementById('i_' + id);
+  if (el) el.classList.add('sel');
+  const d = items.find(i => i.id === id);
+  if (d) updateStatus(d);
+}
+
+function updateStatus(d) {
+  const name = d.lbl.replace(/\n/g,' ');
+  document.getElementById('status-item').textContent = `Selected: ${name}`;
+  document.getElementById('status-pos').textContent  = `pos (${d.x}, ${d.y})  size ${d.w}×${d.h}`;
+}
+
+// ════════════════════════════════════════════════════════
+//  KEYBOARD
+// ════════════════════════════════════════════════════════
+document.addEventListener('keydown', e => {
+  if (!SEL) return;
+  const d  = items.find(i => i.id === SEL);
+  if (!d)  return;
+  const el = document.getElementById('i_' + SEL);
+
+  // Rotate
+  if ((e.key === 'r' || e.key === 'R') && !d.noRotate) {
+    [d.w, d.h] = [d.h, d.w];
+    el.style.width  = d.w + 'px';
+    el.style.height = d.h + 'px';
+    updateStatus(d);
+    return;
+  }
+
+  // Hide/show
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault();
+    if (hidden.has(SEL)) {
+      hidden.delete(SEL);
+      el.style.opacity = '1'; el.style.pointerEvents = 'auto';
+    } else {
+      hidden.add(SEL);
+      el.style.opacity = '0.12'; el.style.pointerEvents = 'none';
+    }
+    SEL = null;
+    document.querySelectorAll('.item.sel').forEach(e => e.classList.remove('sel'));
+    document.getElementById('status-item').textContent = 'Click an item to select';
+    document.getElementById('status-pos').textContent  = '';
+    return;
+  }
+
+  // Arrow keys
+  const step = e.shiftKey ? 1 : GRID;
+  let moved = true;
+  if      (e.key === 'ArrowLeft')  { e.preventDefault(); d.x = Math.max(WT, d.x - step); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); d.x = Math.min(RW-WT-d.w, d.x + step); }
+  else if (e.key === 'ArrowUp')    { e.preventDefault(); d.y = Math.max(WT, d.y - step); }
+  else if (e.key === 'ArrowDown')  { e.preventDefault(); d.y = Math.min(RH-WT-d.h, d.y + step); }
+  else moved = false;
+
+  if (moved) {
+    el.style.left = d.x + 'px';
+    el.style.top  = d.y + 'px';
+    updateStatus(d);
+  }
+});
+
+// ════════════════════════════════════════════════════════
+//  GRID CANVAS
+// ════════════════════════════════════════════════════════
+function drawGrid() {
+  const c = document.getElementById('gc');
+  c.width = RW; c.height = RH;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, RW, RH);
+  if (!SNAP) return;
+  ctx.strokeStyle = 'rgba(30,30,100,0.10)';
+  ctx.lineWidth   = 1;
+  for (let x = 0; x <= RW; x += GRID) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,RH); ctx.stroke(); }
+  for (let y = 0; y <= RH; y += GRID) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(RW,y); ctx.stroke(); }
+}
+
+function toggleGrid() {
+  SNAP = !SNAP;
+  const btn = document.getElementById('gbtn');
+  btn.classList.toggle('on', SNAP);
+  btn.textContent = SNAP ? '⊞ Grid' : '⊟ Grid';
+  drawGrid();
+}
+
+// ════════════════════════════════════════════════════════
+//  ZOOM
+// ════════════════════════════════════════════════════════
+function applyZoom() {
+  const s = document.getElementById('scaler');
+  s.style.transform = `scale(${Z})`;
+  s.style.width  = (RW + 48) * Z + 'px';
+  s.style.height = (RH + 48) * Z + 'px';
+  document.getElementById('zoom-val').textContent = Math.round(Z * 100) + '%';
+}
+function zoom(d) {
+  Z = Math.max(0.35, Math.min(2.2, Z + d));
+  applyZoom();
+}
+document.getElementById('viewport').addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom(e.deltaY < 0 ? 0.08 : -0.08);
+}, { passive: false });
+
+// ════════════════════════════════════════════════════════
+//  RESET / SAVE
+// ════════════════════════════════════════════════════════
+function resetLayout() {
+  if (!confirm('Reset กลับ layout เดิม?')) return;
+  hidden.clear();
+  items = DEFS.map(d => ({...d}));
+  SEL = null;
+  renderItems();
+  document.getElementById('status-item').textContent = 'Click an item to select';
+  document.getElementById('status-pos').textContent  = '';
+}
+
+function saveLayout() {
+  const payload = JSON.stringify({
+    savedAt: new Date().toISOString(),
+    items: items.map(({id,lbl,x,y,w,h,c}) => ({id,lbl,x,y,w,h,c})),
+    hidden: [...hidden]
+  }, null, 2);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([payload], {type:'application/json'}));
+  a.download = 'lab-layout-' + new Date().toISOString().slice(0,10) + '.json';
+  a.click();
+}
+
+// Deselect when clicking blank floor
+document.getElementById('room').addEventListener('pointerdown', e => {
+  if (e.target.id === 'room' || e.target.id === 'gc') {
+    document.querySelectorAll('.item.sel').forEach(el => el.classList.remove('sel'));
+    SEL = null;
+    document.getElementById('status-item').textContent = 'Click an item to select';
+    document.getElementById('status-pos').textContent  = '';
+  }
+});
+
+// ════════════════════════════════════════════════════════
+//  INIT
+// ════════════════════════════════════════════════════════
+(function init() {
+  buildRoom();
+  items = DEFS.map(d => ({...d}));
+  renderItems();
+  drawGrid();
+  applyZoom();
+})();
+</script>
+</body>
+</html>
